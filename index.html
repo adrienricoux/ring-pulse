@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ring pulse</title>
+<style>
+:root{--c:#e8506a;--ink:#2b1420;--bg:#f7d3d3}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);font:17px/1.5 system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;padding:24px 16px;gap:20px;text-align:center;transition:background .4s}
+h1{font-size:32px;line-height:1.1;margin:0}p{margin:0;max-width:34em}
+#orb{width:min(66vw,280px);aspect-ratio:1;border-radius:50%;border:26px solid var(--c);display:grid;place-content:center;transition:border-color .4s}
+#bpm{font-size:80px;font-weight:700;line-height:1}
+.row{display:flex;flex-wrap:wrap;gap:10px;justify-content:center}
+button{font:inherit;min-height:46px;padding:0 20px;border:2px solid var(--ink);border-radius:23px;background:none;color:inherit;cursor:pointer}
+button.main,button[aria-pressed=true]{background:var(--ink);color:#fff}button:disabled{opacity:.4;cursor:default}
+button:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
+details{width:100%;max-width:640px;text-align:left}summary{cursor:pointer;padding:10px 0}
+pre{background:#fff;padding:12px;border-radius:8px;max-height:260px;overflow:auto;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 10px}
+</style></head><body>
+<h1>Ring pulse</h1>
+<p id="status" role="status">Not connected</p>
+<div id="orb"><div id="bpm">--</div><div>beats per minute</div></div>
+<p>Battery <b id="bat">--</b> &nbsp; Shakes <b id="shakes">0</b></p>
+<div class="row"><button id="connect" class="main">Connect ring</button><button id="demo">Try demo</button></div>
+<div class="row"><button id="hr" disabled aria-pressed="false">Measure pulse</button><button id="shake" disabled aria-pressed="false">Shake mode</button><button id="find" disabled>Flash ring light</button></div>
+<p>In shake mode, each shake of your hand changes the colour. For fun only, not medical use.</p>
+<details id="diag"><summary>Connection details</summary><pre id="log"></pre><button id="copy">Copy details</button></details>
+<script>
+{
+const $=i=>document.getElementById(i);
+const UART='6e40fff0-b5a3-f393-e0a9-e50e24dcca9e',RX='6e400002-b5a3-f393-e0a9-e50e24dcca9e',TX='6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+// Chrome only reveals services named here, so list common wearable ones for diagnosis.
+const short=n=>`0000${n}-0000-1000-8000-00805f9b34fb`;
+const SERVICES=[UART,'de5bf728-d711-4e47-af26-65e3012a5dc7','6e400001-b5a3-f393-e0a9-e50e24dcca9e',
+  ...['180a','180d','180f','fee7','fee0','fee1','feea','fff0','ffe0','ff00','ae00','ae30','1812','3802','56ff','55ff','190e','0af0'].map(short)];
+const COLOURS=[['#e8506a','#f7d3d3'],['#e98a15','#fbe3b8'],['#1f8a8c','#c5e8e4'],['#3f62c9','#d3ddf8'],['#c23f9b','#f5d0e9']];
+let dev,rx,queue=Promise.resolve(),keep,anim,demoT,hrOn=false,shakeOn=false,shakes=0,lastBpm=0;
+const say=t=>$('status').textContent=t;
+const log=t=>{$('log').textContent+=t+'\n';$('log').scrollTop=1e9};
+const hex=a=>[...a].map(b=>b.toString(16).padStart(2,'0')).join(' ');
+
+// 16 bytes: command, 14 data bytes, checksum (sum of the rest & 255).
+function packet(cmd,...data){const p=new Uint8Array(16);p.set([cmd,...data]);p[15]=p.reduce((a,b)=>a+b,0)&255;return p}
+function send(...a){
+  const p=packet(...a),ch=rx;
+  const job=queue.then(async()=>{if(!ch)return;log('> '+hex(p));await(ch.properties?.writeWithoutResponse&&ch.writeValueWithoutResponse?ch.writeValueWithoutResponse(p):ch.writeValueWithResponse?ch.writeValueWithResponse(p):ch.writeValue(p))});
+  queue=job.catch(e=>log('Send failed: '+e.message));
+  return queue;
+}
+function showBpm(n){
+  if(!n)return;
+  if(hrOn)say('Reading your pulse');
+  $('bpm').textContent=n;if(n===lastBpm&&anim)return;lastBpm=n;anim?.cancel();
+  if(!matchMedia('(prefers-reduced-motion: reduce)').matches)
+    anim=$('orb').animate([{transform:'scale(1)'},{transform:'scale(1.07)',offset:.2},{transform:'scale(1)',offset:.5},{transform:'scale(1)'}],{duration:60000/n,iterations:Infinity});
+}
+function clearBpm(){anim?.cancel();anim=null;lastBpm=0;$('bpm').textContent='--'}
+function onShake(){$('shakes').textContent=++shakes;const[c,b]=COLOURS[shakes%COLOURS.length];const s=document.documentElement.style;s.setProperty('--c',c);s.setProperty('--bg',b)}
+function receive(v){
+  const p=new Uint8Array(v.buffer,v.byteOffset,v.byteLength);log('< '+hex(p));
+  if(p.length!==16)return;
+  if(p[0]&128){log('Ring rejected command '+(p[0]&127));return}
+  if(p[0]===3)$('bat').textContent=p[1]+'%'+(p[2]?' (charging)':'');
+  else if(p[0]===105&&p[1]===1&&hrOn){if(p[2]){setHr(false);say('Could not read a pulse. Check the ring fits snugly, then try again.')}else showBpm(p[3])}
+  else if(p[0]===30&&hrOn)showBpm(p[1]);
+  else if(p[0]===2&&p[1]===2&&shakeOn)onShake();
+}
+function setHr(on){
+  if(on&&shakeOn)setShake(false);
+  if(on===hrOn)return;
+  hrOn=on;$('hr').setAttribute('aria-pressed',on);clearInterval(keep);
+  if(on){clearBpm();say('Hold still. The first reading can take 30 seconds.');send(105,1,1);keep=setInterval(()=>send(30,0x33),20000)}
+  else{send(106,1,0,0);anim?.cancel();anim=null;say('Connected')}
+}
+function setShake(on){
+  if(on&&hrOn)setHr(false);
+  if(on===shakeOn)return;
+  shakeOn=on;$('shake').setAttribute('aria-pressed',on);send(2,on?4:6);
+  say(on?'Shake your hand to change the colour':'Connected');
+}
+function enable(on){for(const i of['hr','shake','find'])$(i).disabled=!on}
+function reset(msg){clearInterval(keep);clearInterval(demoT);demoT=null;hrOn=shakeOn=false;for(const i of['hr','shake'])$(i).setAttribute('aria-pressed',false);rx=null;enable(false);clearBpm();$('bat').textContent='--';$('connect').textContent='Connect ring';$('demo').textContent='Try demo';say(msg)}
+
+async function inspect(server){
+  let list=[];
+  try{list=await server.getPrimaryServices()}catch{}
+  // Some iPhone browsers cannot list every service, so ask for each by name.
+  if(!list.some(s=>s.uuid.toLowerCase()===UART))for(const u of SERVICES)
+    if(!list.some(s=>s.uuid.toLowerCase()===u))try{list.push(await server.getPrimaryService(u))}catch{}
+  if(!list.length)log('No known services found');
+  for(const s of list){log('Service '+s.uuid);
+    let chars=[];try{chars=await s.getCharacteristics()}catch{}
+    for(const c of chars)log('  '+c.uuid+' '+['read','write','writeWithoutResponse','notify'].filter(k=>c.properties?.[k]).join(', '))}
+  return list;
+}
+// Fallback: standard Bluetooth battery and heart rate, which some rings offer.
+async function standard(list){
+  const get=async(s,c)=>list.find(x=>x.uuid.toLowerCase()===short(s))?.getCharacteristic(short(c)).catch(()=>null);
+  const b=await get('180f','2a19');if(b)try{$('bat').textContent=(await b.readValue()).getUint8(0)+'%'}catch{}
+  const h=await get('180d','2a37');if(!h)return false;
+  h.addEventListener('characteristicvaluechanged',e=>{const v=e.target.value;showBpm(v.getUint8(0)&1?v.getUint16(1,true):v.getUint8(1))});
+  await h.startNotifications();return true;
+}
+async function connect(){
+  if(dev?.gatt.connected){if(hrOn)setHr(false);if(shakeOn)setShake(false);await queue;dev.gatt.disconnect();reset('Ring disconnected');return}
+  if(!navigator.bluetooth){say('This browser cannot use Bluetooth. On iPhone, open this page in the Bluefy app. On Android or a computer, use Chrome.');return}
+  if(demoT)reset('Not connected');
+  $('connect').disabled=$('demo').disabled=true;
+  try{
+    say('Pick your ring from the list');
+    dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:SERVICES});
+    dev.addEventListener('gattserverdisconnected',()=>reset('Ring disconnected'));
+    $('log').textContent='';log('Name: '+(dev.name||'none'));say('Connecting');
+    const server=await dev.gatt.connect(),list=await inspect(server),s=list.find(x=>x.uuid.toLowerCase()===UART);
+    $('connect').textContent='Disconnect';
+    if(s){
+      const tx=await s.getCharacteristic(TX);rx=await s.getCharacteristic(RX);
+      tx.addEventListener('characteristicvaluechanged',e=>receive(e.target.value));await tx.startNotifications();
+      enable(true);say('Connected');send(3);
+    }else if(await standard(list))say('Connected. Only pulse is available on this ring.');
+    else{say('Connected, but this ring speaks a different language. Copy the details below and send them to Claude.');$('diag').open=true}
+  }catch(e){
+    log('Error: '+e.message);
+    if(dev?.gatt.connected)dev.gatt.disconnect();
+    setTimeout(()=>say(e.name==='NotFoundError'?'No ring chosen':'Could not connect. Close the Sekonda app, wake the ring on its charger and try again.'),50);
+  }finally{$('connect').disabled=$('demo').disabled=false}
+}
+$('connect').onclick=connect;
+$('hr').onclick=()=>setHr(!hrOn);
+$('shake').onclick=()=>setShake(!shakeOn);
+$('find').onclick=()=>send(80,0x55,0xaa);
+$('demo').onclick=()=>{
+  if(demoT){reset('Not connected');return}
+  if(dev?.gatt.connected){say('Disconnect the ring to use the demo');return}
+  $('demo').textContent='Stop demo';say('Demo with made-up readings');$('bat').textContent='82%';let n=0;showBpm(68);
+  demoT=setInterval(()=>{showBpm(64+Math.round(Math.random()*12));if(++n%2===0)onShake()},2000);
+};
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('log').textContent);$('copy').textContent='Copied'}catch{getSelection().selectAllChildren($('log'))}};
+}
+</script></body></html>

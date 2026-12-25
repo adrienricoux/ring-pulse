@@ -31,8 +31,8 @@ const short=n=>`0000${n}-0000-1000-8000-00805f9b34fb`;
 const SERVICES=[UART,'de5bf728-d711-4e47-af26-65e3012a5dc7','6e400001-b5a3-f393-e0a9-e50e24dcca9e',
   ...['180a','180d','180f','fee7','fee0','fee1','feea','fff0','ffe0','ff00','ae00','ae30','1812','3802','56ff','55ff','190e','0af0'].map(short)];
 const COLOURS=[['#e8506a','#f7d3d3'],['#e98a15','#fbe3b8'],['#1f8a8c','#c5e8e4'],['#3f62c9','#d3ddf8'],['#c23f9b','#f5d0e9']];
-// Matching any first letter or digit hides devices that have no name.
-const NAMED=[...'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'].map(c=>({namePrefix:c}));
+// The ring appears in Bluetooth as SekondaSR.
+const RING=['Sekonda','SEKONDA','sekonda'].map(namePrefix=>({namePrefix}));
 let dev,rx,queue=Promise.resolve(),keep,anim,demoT,hrOn=false,shakeOn=false,shakes=0,lastBpm=0;
 const say=t=>$('status').textContent=t;
 const log=t=>{$('log').textContent+=t+'\n';$('log').scrollTop=1e9};
@@ -106,8 +106,8 @@ async function connect(all){
   if(demoT)reset('Not connected');
   $('connect').disabled=$('all').disabled=$('demo').disabled=true;
   try{
-    say('Pick your ring from the list. Not there? Close the Sekonda app, then try Show all devices.');
-    dev=await navigator.bluetooth.requestDevice({...(all?{acceptAllDevices:true}:{filters:NAMED}),optionalServices:SERVICES});
+    say('Pick SekondaSR from the list. Not there? Close the Sekonda app and try again.');
+    dev=await navigator.bluetooth.requestDevice({...(all?{acceptAllDevices:true}:{filters:RING}),optionalServices:SERVICES});
     dev.addEventListener('gattserverdisconnected',()=>reset('Ring disconnected'));
     $('log').textContent='';log('Name: '+(dev.name||'none'));say('Connecting');
     const server=await dev.gatt.connect(),list=await inspect(server),s=list.find(x=>x.uuid.toLowerCase()===UART);

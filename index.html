@@ -18,7 +18,7 @@ pre{background:#fff;padding:12px;border-radius:8px;max-height:260px;overflow:aut
 <p id="status" role="status">Not connected</p>
 <div id="orb"><div id="bpm">--</div><div>beats per minute</div></div>
 <p>Battery <b id="bat">--</b> &nbsp; Shakes <b id="shakes">0</b></p>
-<div class="row"><button id="connect" class="main">Connect ring</button><button id="demo">Try demo</button></div>
+<div class="row"><button id="connect" class="main">Connect ring</button><button id="all">Show all devices</button><button id="demo">Try demo</button></div>
 <div class="row"><button id="hr" disabled aria-pressed="false">Measure pulse</button><button id="shake" disabled aria-pressed="false">Shake mode</button><button id="find" disabled>Flash ring light</button></div>
 <p>In shake mode, each shake of your hand changes the colour. For fun only, not medical use.</p>
 <details id="diag"><summary>Connection details</summary><pre id="log"></pre><button id="copy">Copy details</button></details>
@@ -31,6 +31,8 @@ const short=n=>`0000${n}-0000-1000-8000-00805f9b34fb`;
 const SERVICES=[UART,'de5bf728-d711-4e47-af26-65e3012a5dc7','6e400001-b5a3-f393-e0a9-e50e24dcca9e',
   ...['180a','180d','180f','fee7','fee0','fee1','feea','fff0','ffe0','ff00','ae00','ae30','1812','3802','56ff','55ff','190e','0af0'].map(short)];
 const COLOURS=[['#e8506a','#f7d3d3'],['#e98a15','#fbe3b8'],['#1f8a8c','#c5e8e4'],['#3f62c9','#d3ddf8'],['#c23f9b','#f5d0e9']];
+// Matching any first letter or digit hides devices that have no name.
+const NAMED=[...'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'].map(c=>({namePrefix:c}));
 let dev,rx,queue=Promise.resolve(),keep,anim,demoT,hrOn=false,shakeOn=false,shakes=0,lastBpm=0;
 const say=t=>$('status').textContent=t;
 const log=t=>{$('log').textContent+=t+'\n';$('log').scrollTop=1e9};
@@ -76,7 +78,7 @@ function setShake(on){
   say(on?'Shake your hand to change the colour':'Connected');
 }
 function enable(on){for(const i of['hr','shake','find'])$(i).disabled=!on}
-function reset(msg){clearInterval(keep);clearInterval(demoT);demoT=null;hrOn=shakeOn=false;for(const i of['hr','shake'])$(i).setAttribute('aria-pressed',false);rx=null;enable(false);clearBpm();$('bat').textContent='--';$('connect').textContent='Connect ring';$('demo').textContent='Try demo';say(msg)}
+function reset(msg){clearInterval(keep);clearInterval(demoT);demoT=null;hrOn=shakeOn=false;for(const i of['hr','shake'])$(i).setAttribute('aria-pressed',false);rx=null;enable(false);$('all').hidden=false;clearBpm();$('bat').textContent='--';$('connect').textContent='Connect ring';$('demo').textContent='Try demo';say(msg)}
 
 async function inspect(server){
   let list=[];
@@ -98,31 +100,32 @@ async function standard(list){
   h.addEventListener('characteristicvaluechanged',e=>{const v=e.target.value;showBpm(v.getUint8(0)&1?v.getUint16(1,true):v.getUint8(1))});
   await h.startNotifications();return true;
 }
-async function connect(){
+async function connect(all){
   if(dev?.gatt.connected){if(hrOn)setHr(false);if(shakeOn)setShake(false);await queue;dev.gatt.disconnect();reset('Ring disconnected');return}
   if(!navigator.bluetooth){say('This browser cannot use Bluetooth. On iPhone, open this page in the Bluefy app. On Android or a computer, use Chrome.');return}
   if(demoT)reset('Not connected');
-  $('connect').disabled=$('demo').disabled=true;
+  $('connect').disabled=$('all').disabled=$('demo').disabled=true;
   try{
-    say('Pick your ring from the list');
-    dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:SERVICES});
+    say('Pick your ring from the list. Not there? Close the Sekonda app, then try Show all devices.');
+    dev=await navigator.bluetooth.requestDevice({...(all?{acceptAllDevices:true}:{filters:NAMED}),optionalServices:SERVICES});
     dev.addEventListener('gattserverdisconnected',()=>reset('Ring disconnected'));
     $('log').textContent='';log('Name: '+(dev.name||'none'));say('Connecting');
     const server=await dev.gatt.connect(),list=await inspect(server),s=list.find(x=>x.uuid.toLowerCase()===UART);
-    $('connect').textContent='Disconnect';
+    $('connect').textContent='Disconnect';$('all').hidden=true;
     if(s){
       const tx=await s.getCharacteristic(TX);rx=await s.getCharacteristic(RX);
       tx.addEventListener('characteristicvaluechanged',e=>receive(e.target.value));await tx.startNotifications();
       enable(true);say('Connected');send(3);
     }else if(await standard(list))say('Connected. Only pulse is available on this ring.');
-    else{say('Connected, but this ring speaks a different language. Copy the details below and send them to Claude.');$('diag').open=true}
+    else{say(`Connected to ${dev.name||'a device with no name'}, but it does not respond like a known ring. If it is not your ring, disconnect and pick another. If it is, copy the details below and send them to Claude.`);$('diag').open=true}
   }catch(e){
     log('Error: '+e.message);
     if(dev?.gatt.connected)dev.gatt.disconnect();
     setTimeout(()=>say(e.name==='NotFoundError'?'No ring chosen':'Could not connect. Close the Sekonda app, wake the ring on its charger and try again.'),50);
-  }finally{$('connect').disabled=$('demo').disabled=false}
+  }finally{$('connect').disabled=$('all').disabled=$('demo').disabled=false}
 }
-$('connect').onclick=connect;
+$('connect').onclick=()=>connect(false);
+$('all').onclick=()=>connect(true);
 $('hr').onclick=()=>setHr(!hrOn);
 $('shake').onclick=()=>setShake(!shakeOn);
 $('find').onclick=()=>send(80,0x55,0xaa);
